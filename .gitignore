@@ -1,0 +1,29 @@
+# --- Terraform ---
+# Dossier des providers et modules téléchargés par terraform init
+.terraform/
+# Fichiers d'état (le vrai state sera dans S3, jamais dans Git)
+*.tfstate
+*.tfstate.*
+# Plans sauvegardés (peuvent contenir des valeurs sensibles)
+*.tfplan
+tfplan
+# Logs de crash et fichiers override locaux
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# --- Identifiants et secrets ---
+.aws/
+credentials
+*.pem
+*.key
+.env
+.env.*
+secret*.tfvars
+
+# --- Divers ---
+.DS_Store
+*.swp
