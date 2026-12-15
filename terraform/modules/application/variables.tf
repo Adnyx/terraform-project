@@ -22,3 +22,9 @@ variable "subnet_id" {
   description = "ID du sous-réseau public où placer l'instance"
   type        = string
 }
+
+variable "instance_profile" {
+  description = "Profil d'instance IAM attaché à l'EC2 (AWS Academy fournit LabInstanceProfile)"
+  type        = string
+  default     = "LabInstanceProfile"
+}

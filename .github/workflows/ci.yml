@@ -83,18 +83,20 @@ jobs:
           terraform validate -no-color 2>&1 | tee validate.txt
 
       # 6. Analyse de sécurité statique
-      - name: Setup Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
       - name: Checkov
+        uses: bridgecrewio/checkov-action@v12
         id: checkov
-        continue-on-error: true
-        run: |
-          pip install --quiet checkov
-          set -o pipefail
-          checkov -d . --framework terraform --compact --quiet --no-guide 2>&1 | tee checkov.txt
+        continue-on-error: true # le commentaire et le plan doivent quand même tourner
+        with:
+          directory: ${{ matrix.component }} # le composant de ce job (+ ses modules locaux)
+          framework: terraform
+          quiet: true   # n'affiche que les règles en échec
+          compact: true # sans les extraits de code
+          # 2 sorties : le rapport complet dans les logs, et les échecs en Markdown
+          # dans un fichier que le commentaire de la PR va lire
+          output_format: cli,github_failed_only
+          output_file_path: console,${{ matrix.component }}/checkov.md
+          soft_fail: false
 
       # 7. Estimation des coûts (ne bloque pas le job)
       - name: Setup Infracost
@@ -165,7 +167,7 @@ jobs:
 
             ${e.FMT === 'failure' ? `<details><summary>Différences de formatage</summary>\n\n\`\`\`diff\n${read('fmt.txt')}\n\`\`\`\n</details>\n` : ''}
             ${e.VALIDATE === 'failure' ? `<details><summary>Erreurs de validation</summary>\n\n\`\`\`\n${read('validate.txt')}\n\`\`\`\n</details>\n` : ''}
-            ${e.CHECKOV === 'failure' ? `### 🔒 Règles Checkov en échec\n\n\`\`\`\n${read('checkov.txt')}\n\`\`\`\n` : ''}
+            ${e.CHECKOV === 'failure' ? `<details open><summary>🔒 Règles Checkov en échec</summary>\n\n${read('checkov.md')}\n</details>\n` : ''}
             <details><summary>💰 Estimation des coûts (Infracost)</summary>
 
             \`\`\`
