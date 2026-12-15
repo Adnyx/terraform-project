@@ -1,0 +1,220 @@
+# CI Terraform : contrôle qualité, sécurité, coût et plan à chaque Pull Request
+name: CI Terraform
+
+on:
+  pull_request:
+    branches: [main]
+
+# Moindre privilège : lire le code et commenter la PR, rien de plus
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  TF_VERSION: "1.15.3"
+  AWS_REGION: us-east-1
+
+jobs:
+  terraform:
+    name: CI ${{ matrix.component }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false # un composant en échec n'arrête pas l'autre
+      matrix:
+        # Workflow "statique" : les composants de dev sont écrits en dur (fiche 5 = dynamique)
+        component:
+          - terraform/environments/dev/network
+          - terraform/environments/dev/application
+    defaults:
+      run:
+        working-directory: ${{ matrix.component }}
+    env:
+      # Identifiants temporaires du Learner Lab, stockés dans GitHub Secrets
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_DEFAULT_REGION: us-east-1
+
+    steps:
+      # 1. Récupération du code de la PR
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Code de la branche cible (main), pour qu'Infracost calcule l'évolution du coût
+      - name: Checkout base (main)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          path: base
+
+      # 2. Installation de Terraform (même version qu'en local)
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      # Chaque contrôle a un id et continue-on-error : toutes les étapes tournent,
+      # le commentaire peut lire leur statut (steps.<id>.outcome), et la dernière
+      # étape remet le job en échec si l'une d'elles a échoué.
+
+      # 3. Formatage (-check ne modifie rien)
+      - name: Terraform fmt
+        id: fmt
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          terraform fmt -check -recursive -diff "$GITHUB_WORKSPACE/terraform" 2>&1 | tee fmt.txt
+
+      # 4. Initialisation (télécharge providers/modules, se connecte au backend S3)
+      - name: Terraform init
+        id: init
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          terraform init -input=false -no-color 2>&1 | tee init.txt
+
+      # 5. Validation de la syntaxe et de la cohérence
+      - name: Terraform validate
+        id: validate
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          terraform validate -no-color 2>&1 | tee validate.txt
+
+      # 6. Analyse de sécurité statique
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Checkov
+        id: checkov
+        continue-on-error: true
+        run: |
+          pip install --quiet checkov
+          set -o pipefail
+          checkov -d . --framework terraform --compact --quiet --no-guide 2>&1 | tee checkov.txt
+
+      # 7. Estimation des coûts (ne bloque pas le job)
+      - name: Setup Infracost
+        uses: infracost/actions/setup@v5
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+
+      - name: Infracost
+        id: infracost
+        continue-on-error: true
+        run: |
+          # Coût de main comme référence ; si le composant n'existe pas encore sur main,
+          # on affiche simplement le coût total
+          if infracost breakdown --path "$GITHUB_WORKSPACE/base/${{ matrix.component }}" \
+               --format json --out-file /tmp/infracost-base.json; then
+            infracost diff --path . --compare-to /tmp/infracost-base.json \
+              --no-color --out-file infracost.txt
+          else
+            infracost breakdown --path . --no-color --out-file infracost.txt
+          fi
+
+      # 8. Plan (seulement si init a réussi : il faut l'accès au state et à AWS)
+      - name: Terraform plan
+        id: plan
+        if: steps.init.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          terraform plan -input=false -no-color 2>&1 | tee plan.txt
+
+      # 9. Commentaire sur la PR, même si une étape a échoué
+      - name: Commentaire sur la Pull Request
+        if: always()
+        uses: actions/github-script@v9
+        env:
+          COMPONENT: ${{ matrix.component }}
+          FMT: ${{ steps.fmt.outcome }}
+          INIT: ${{ steps.init.outcome }}
+          VALIDATE: ${{ steps.validate.outcome }}
+          CHECKOV: ${{ steps.checkov.outcome }}
+          INFRACOST: ${{ steps.infracost.outcome }}
+          PLAN: ${{ steps.plan.outcome }}
+        with:
+          script: |
+            const fs = require('fs');
+            const dir = process.env.COMPONENT;
+            const read = (file, max = 15000) => {
+              try {
+                const txt = fs.readFileSync(`${dir}/${file}`, 'utf8').trim();
+                return txt.length > max ? txt.slice(0, max) + '\n... (tronqué)' : txt;
+              } catch { return '(non disponible)'; }
+            };
+            const icon = (o) => ({ success: '✅', failure: '❌', skipped: '⏭️' }[o] || '⚪');
+            const e = process.env;
+
+            const marker = `<!-- ci-terraform:${dir} -->`;
+            const body = `${marker}
+            ## 🏗️ \`${dir}\`
+
+            | Étape | Statut |
+            |---|---|
+            | 🖌 Format et style (\`terraform fmt\`) | ${icon(e.FMT)} \`${e.FMT}\` |
+            | ⚙️ Initialisation (\`terraform init\`) | ${icon(e.INIT)} \`${e.INIT}\` |
+            | 🤖 Validation (\`terraform validate\`) | ${icon(e.VALIDATE)} \`${e.VALIDATE}\` |
+            | 🔒 Sécurité (Checkov) | ${icon(e.CHECKOV)} \`${e.CHECKOV}\` |
+            | 💰 Coûts (Infracost) | ${icon(e.INFRACOST)} \`${e.INFRACOST}\` |
+            | 📖 Plan (\`terraform plan\`) | ${icon(e.PLAN)} \`${e.PLAN || 'skipped'}\` |
+
+            ${e.FMT === 'failure' ? `<details><summary>Différences de formatage</summary>\n\n\`\`\`diff\n${read('fmt.txt')}\n\`\`\`\n</details>\n` : ''}
+            ${e.VALIDATE === 'failure' ? `<details><summary>Erreurs de validation</summary>\n\n\`\`\`\n${read('validate.txt')}\n\`\`\`\n</details>\n` : ''}
+            ${e.CHECKOV === 'failure' ? `### 🔒 Règles Checkov en échec\n\n\`\`\`\n${read('checkov.txt')}\n\`\`\`\n` : ''}
+            <details><summary>💰 Estimation des coûts (Infracost)</summary>
+
+            \`\`\`
+            ${read('infracost.txt')}
+            \`\`\`
+            </details>
+
+            <details><summary>📖 Afficher le plan</summary>
+
+            \`\`\`terraform
+            ${read('plan.txt', 30000)}
+            \`\`\`
+            </details>
+
+            *Déclenché par ${context.actor}, commit ${context.sha.substring(0, 7)}, workflow \`${context.workflow}\`*`;
+
+            // Met à jour le commentaire existant du composant au lieu d'en empiler un nouveau
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const previous = comments.find(c => c.user.type === 'Bot' && c.body.includes(marker));
+            if (previous) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: previous.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+      # Le job doit rester en échec si un contrôle bloquant a échoué
+      - name: Résultat final
+        if: always()
+        run: |
+          echo "fmt=${{ steps.fmt.outcome }} init=${{ steps.init.outcome }} validate=${{ steps.validate.outcome }} checkov=${{ steps.checkov.outcome }} plan=${{ steps.plan.outcome }}"
+          if [ "${{ steps.fmt.outcome }}" != "success" ] || \
+             [ "${{ steps.init.outcome }}" != "success" ] || \
+             [ "${{ steps.validate.outcome }}" != "success" ] || \
+             [ "${{ steps.checkov.outcome }}" != "success" ] || \
+             [ "${{ steps.plan.outcome }}" != "success" ]; then
+            echo "Au moins un contrôle a échoué : voir le commentaire de la PR."
+            exit 1
+          fi
+
+  # 10. Job de synthèse : le seul statut à exiger dans la protection de main
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [terraform]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tous les jobs sont-ils verts ?
+        uses: re-actors/alls-green@release/v1
+        with:
+          jobs: ${{ toJSON(needs) }}
