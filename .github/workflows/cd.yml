@@ -1,0 +1,45 @@
+# CD Terraform : déploie automatiquement à chaque fusion dans main
+name: CD Terraform
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # relance manuelle possible depuis l'onglet Actions
+
+# Un seul déploiement à la fois (jamais 2 apply en parallèle sur le même state)
+concurrency:
+  group: cd-terraform
+  cancel-in-progress: false
+
+# 🔒 DÉCISION DE SÉCURITÉ (à toi, avec la doc) : permissions par défaut du workflow
+permissions:
+  contents: read
+
+jobs:
+  # ---------- dev : déploiement automatique, sans approbation ----------
+  dev-network:
+    uses: ./.github/workflows/deploy-component.yml
+    with:
+      component: terraform/environments/dev/network
+      environment: dev
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+
+  dev-application:
+    needs: dev-network # network avant application
+    uses: ./.github/workflows/deploy-component.yml
+    with:
+      component: terraform/environments/dev/application
+      environment: dev
+      check_http: true
+      # --- TEST TEMPORAIRE de l'approbation (fiche 4) : décommenter, tester, puis recommenter ---
+      # require_approval: true
+      # approvers: TODO
+      # approval_timeout_minutes: TODO
+    # (pendant le test, ce job a aussi besoin de la permission de créer une issue : voir la fiche)
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
