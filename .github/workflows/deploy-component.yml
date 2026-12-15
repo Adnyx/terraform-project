@@ -1,0 +1,168 @@
+# Workflow réutilisable : déploie UN composant Terraform (plan -> artefact -> [approbation] -> apply -> vérif)
+# Il est appelé par cd.yml, une fois par composant et par environnement.
+name: Déploiement d'un composant
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        description: "Chemin du composant, par exemple terraform/environments/dev/network"
+        type: string
+        required: true
+      environment:
+        description: "dev, staging ou prod"
+        type: string
+        required: true
+      require_approval:
+        description: "true = pause avec trstringer/manual-approval avant l'apply"
+        type: boolean
+        default: false
+      approvers:
+        description: "Comptes GitHub autorisés à approuver (séparés par des virgules)"
+        type: string
+        default: ""
+      approval_timeout_minutes:
+        description: "Délai maximal d'attente de l'approbation"
+        type: number
+        default: 30
+      check_http:
+        description: "true = vérifie que la page Nginx répond après l'apply"
+        type: boolean
+        default: false
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+      AWS_SESSION_TOKEN:
+        required: true
+
+env:
+  TF_VERSION: "1.15.3"
+
+jobs:
+  deploy:
+    name: ${{ inputs.environment }} / ${{ inputs.component }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.component }}
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_DEFAULT_REGION: us-east-1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      # Nom d'artefact sans "/" (interdit), par exemple dev-network
+      - name: Nom de l'artefact
+        id: names
+        run: echo "artifact=${{ inputs.environment }}-$(basename '${{ inputs.component }}')" >> "$GITHUB_OUTPUT"
+
+      # 3. Initialisation
+      - name: Terraform init
+        run: terraform init -input=false -no-color
+
+      # 4. Plan enregistré dans un fichier (c'est CE fichier qui sera appliqué)
+      - name: Terraform plan
+        run: |
+          terraform plan -input=false -no-color -out=tfplan
+          terraform show -no-color tfplan > plan.txt
+
+      # 5. Plan lisible dans le résumé du job
+      - name: Plan dans le résumé
+        run: |
+          {
+            echo "## 📖 Plan : \`${{ inputs.component }}\` (${{ inputs.environment }})"
+            echo ""
+            echo "Commit \`${GITHUB_SHA::7}\`, exécution [#${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+            echo ""
+            echo "<details><summary>Afficher le plan</summary>"
+            echo ""
+            echo '```terraform'
+            cat plan.txt
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # 6. Plan conservé comme artefact (durée limitée : il peut contenir des valeurs sensibles)
+      - name: Artefact du plan
+        uses: actions/upload-artifact@v7
+        with:
+          name: plan-${{ steps.names.outputs.artifact }}
+          path: |
+            ${{ inputs.component }}/tfplan
+            ${{ inputs.component }}/plan.txt
+          retention-days: 5
+
+      # 7. Prod uniquement : pause jusqu'à l'approbation (issue GitHub)
+      - name: Approbation manuelle
+        if: inputs.require_approval
+        timeout-minutes: ${{ inputs.approval_timeout_minutes }}
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ github.token }}
+          approvers: ${{ inputs.approvers }}
+          minimum-approvals: 1
+          issue-title: "Déploiement ${{ inputs.environment }} : ${{ inputs.component }}"
+          issue-body: |
+            Un déploiement attend votre approbation.
+
+            - **Environnement :** ${{ inputs.environment }}
+            - **Composant :** `${{ inputs.component }}`
+            - **Commit :** ${{ github.sha }}
+            - **Déclenché par :** ${{ github.actor }}
+            - **Exécution et plan :** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+              (plan lisible dans le résumé, fichier dans l'artefact `plan-${{ steps.names.outputs.artifact }}`)
+
+            Répondre `approve` pour déployer ou `deny` pour refuser.
+
+      # 8. Apply du plan enregistré (exactement ce qui a été validé)
+      - name: Terraform apply
+        run: terraform apply -input=false -no-color tfplan
+
+      # 9. Résultat conservé : outputs dans le résumé + artefact
+      - name: Outputs du déploiement
+        run: |
+          terraform output -json > outputs.json
+          {
+            echo "## ✅ Déployé : \`${{ inputs.component }}\` (${{ inputs.environment }})"
+            echo ""
+            echo '```json'
+            cat outputs.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Artefact des outputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: outputs-${{ steps.names.outputs.artifact }}
+          path: ${{ inputs.component }}/outputs.json
+          retention-days: 30
+
+      # Vérification HTTP (composant application) : la page doit afficher "heh - <env>"
+      - name: Vérification HTTP
+        if: inputs.check_http
+        run: |
+          URL=$(terraform output -raw url)
+          echo "Test de $URL"
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 5 "$URL" | grep -q "heh - ${{ inputs.environment }}"; then
+              echo "OK : la page répond ($URL)"
+              echo "🌐 Page Nginx vérifiée : $URL" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Pas encore prête ($i/30), nouvel essai dans 10 s..."
+            sleep 10
+          done
+          echo "La page ne répond pas après 5 minutes"
+          exit 1

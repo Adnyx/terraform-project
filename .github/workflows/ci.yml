@@ -210,8 +210,8 @@ jobs:
           fi
 
   # 10. Job de synthèse : le seul statut à exiger dans la protection de main
-  ci-ok:
-    name: CI OK
+  check:
+    name: check
     if: always()
     needs: [terraform]
     runs-on: ubuntu-latest
