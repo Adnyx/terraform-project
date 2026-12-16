@@ -12,3 +12,5 @@ accès public bloqué, versioning activé, chiffrement SSE-S3 par défaut.
 
 ## Intégration continue
 Chaque Pull Request vers main lance le workflow CI Terraform (.github/workflows/ci.yml).
+
+Protection de main : 1 approbation + check obligatoire.
