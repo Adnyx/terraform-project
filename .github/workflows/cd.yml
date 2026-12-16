@@ -11,7 +11,6 @@ concurrency:
   group: cd-terraform
   cancel-in-progress: false
 
-# 🔒 DÉCISION DE SÉCURITÉ (à toi, avec la doc) : permissions par défaut du workflow
 permissions:
   contents: read
 
@@ -29,16 +28,18 @@ jobs:
 
   dev-application:
     needs: dev-network # network avant application
+    permissions:
+      contents: read # actions/checkout : lire le code du dépôt
+      issues: write  # manual-approval : créer l'issue d'approbation et lire ses commentaires
     uses: ./.github/workflows/deploy-component.yml
     with:
       component: terraform/environments/dev/application
       environment: dev
       check_http: true
       # --- TEST TEMPORAIRE de l'approbation (fiche 4) : décommenter, tester, puis recommenter ---
-      # require_approval: true
-      # approvers: TODO
-      # approval_timeout_minutes: TODO
-    # (pendant le test, ce job a aussi besoin de la permission de créer une issue : voir la fiche)
+      require_approval: true
+      approvers: Virginie-9
+      approval_timeout_minutes: 30
     secrets:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
