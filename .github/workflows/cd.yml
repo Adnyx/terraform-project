@@ -28,18 +28,43 @@ jobs:
 
   dev-application:
     needs: dev-network # network avant application
-    permissions:
-      contents: read # actions/checkout : lire le code du dépôt
-      issues: write  # manual-approval : créer l'issue d'approbation et lire ses commentaires
+    # --- TEST TEMPORAIRE de l'approbation (fiche 4), réalisé le 16/12 puis retiré ---
+    # permissions:
+    #   contents: read # actions/checkout : lire le code du dépôt
+    #   issues: write  # manual-approval : créer l'issue d'approbation et lire ses commentaires
     uses: ./.github/workflows/deploy-component.yml
     with:
       component: terraform/environments/dev/application
       environment: dev
       check_http: true
-      # --- TEST TEMPORAIRE de l'approbation (fiche 4) : décommenter, tester, puis recommenter ---
-      require_approval: true
-      approvers: Virginie-9
-      approval_timeout_minutes: 30
+      # require_approval: true
+      # approvers: Virginie-9
+      # approval_timeout_minutes: 30
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+
+  # ---------- staging : déploiement automatique, sans approbation ----------
+  # (copie des 2 jobs dev en changeant les chemins : c'est la limite du workflow statique)
+  staging-network:
+    needs: dev-application # staging seulement si dev a réussi
+    uses: ./.github/workflows/deploy-component.yml
+    with:
+      component: terraform/environments/staging/network
+      environment: staging
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+
+  staging-application:
+    needs: staging-network # network avant application
+    uses: ./.github/workflows/deploy-component.yml
+    with:
+      component: terraform/environments/staging/application
+      environment: staging
+      check_http: true
     secrets:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
